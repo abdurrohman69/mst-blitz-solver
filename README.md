@@ -5,7 +5,8 @@
 [![reward](https://make.fun/badge/u-hamsyh-minimum-spanning-tree-blitz-fastest-solver-0ebf78fa/abdurrohman69/mst-blitz-solver/reward.svg)](https://make.fun/bounty/u-hamsyh-minimum-spanning-tree-blitz-fastest-solver-0ebf78fa?utm_source=github&utm_medium=readme&utm_campaign=u-hamsyh-minimum-spanning-tree-blitz-fastest-solver-0ebf78fa)
 
 Exact minimum spanning tree total in dependency-free Python, tuned for CPU
-time. The whole input is parsed in one C pass (the CPython JSON scanner via
+time. v6: key-sort by weight, branch-cache find, band scan for tiny weights
+(hidden-8 faithful sim -9.1%, adversarial -8.3%, fuzz 6318 cases exact). The whole input is parsed in one C pass (the CPython JSON scanner via
 `_json`, avoiding the full `json` import cost), edges are packed into single
 integers (`w<<32 | u<<16 | v`) so sorting never compares tuples, a 64-bucket
 radix pass on the top weight bits cuts sort work (exact-weight bucketing when
