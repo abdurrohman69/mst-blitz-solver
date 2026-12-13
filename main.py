@@ -1,29 +1,7 @@
-"""Exact minimum spanning tree total, built for speed in pure stdlib Python.
-
-Reads one graph (n m, then m lines u v w) from /input/<id>.in and writes the
-MST total weight, or -1 when disconnected, to /output/<id>.out. Outside the
-harness it falls back to stdin/stdout.
-
-Design, from profiling the shapes in the rules (dense, many equal weights,
-chain, star, disconnected, loops/repeated edges, zeros and giants):
-- Parse the whole file in one C pass: the CPython JSON scanner over the text
-  with spaces/newlines translated to commas. Importing _json directly avoids
-  the full json package's import cost, which counts against CPU time.
-- Edges are packed into single integers (w<<32 | u<<16 | v) so sorting is a
-  fast integer sort, never tuple comparison.
-- A 64-bucket radix pass on the top bits of the weight range cuts the sort
-  work; when weights are tiny (<8192) edges are bucketed by exact weight and
-  no sort happens at all. When the average bytes per edge is small (weights
-  spread over many digit lengths, where top-bit buckets skew badly) a plain
-  packed sort is used instead.
-- Kruskal with union-by-size and path halving, stopping as soon as n-1 edges
-  are taken. Very dense graphs use small-to-large component labels, which
-  answer "same component?" in one array lookup.
-- Cheap exact shortcuts: n==1 -> 0, m<n-1 -> -1 before parsing the body,
-  and an isolated-vertex check on sparse shapes.
-Weights are exact Python integers throughout (answers can pass 2**63).
-"""
-import _json, os, sys
+import _json, os, sys, gc
+gc.disable()
+from operator import itemgetter
+from itertools import compress
 class _Ctx: pass
 _c=_Ctx(); _c.object_hook=None; _c.object_pairs_hook=None; _c.parse_float=float
 _c.parse_int=int; _c.parse_constant=lambda x:x; _c.strict=True; _c.memo={}
@@ -37,55 +15,99 @@ def solve(data):
     if m<n-1: return -1
     a=_scan('['+data.decode().translate(_TR)[:-1]+']',0)[0]
     us=a[2::3]; vs=a[3::3]; ws=a[4::3]
+    if m==1:
+        return ws[0] if us[0]!=vs[0] else -1
     if 2.7*n<m<3.0*n:
         seen=set(us); seen.update(vs)
         if len(seen)<n: return -1
-    mx=max(ws)
-    parent=list(range(n)); size=[1]*n; total=0; need=n-1
-    if mx<8192:
-        buckets=[[] for _ in range(mx+1)]
-        apps=[b.append for b in buckets]
-        for u,v,w in zip(us,vs,ws): apps[w](u<<16|v)
-        for w,b in enumerate(buckets):
-            for e in b:
-                ru=e>>16; rv=e&65535
-                while parent[ru]!=ru: parent[ru]=parent[parent[ru]]; ru=parent[ru]
-                while parent[rv]!=rv: parent[rv]=parent[parent[rv]]; rv=parent[rv]
-                if ru!=rv:
-                    if size[ru]<size[rv]: ru,rv=rv,ru
-                    parent[rv]=ru; size[ru]+=size[rv]; total+=w; need-=1
-                    if not need: return total
-        return -1
-    if len(data)<24*m:
-        edges=[w<<32|u<<16|v for u,v,w in zip(us,vs,ws)]; edges.sort(); buckets=[edges]
-    else:
-        shift=mx.bit_length()-6
-        buckets=[[] for _ in range(64)]
-        apps=[b.append for b in buckets]
-        for u,v,w in zip(us,vs,ws): apps[w>>shift](w<<32|u<<16|v)
     if m>20*n:
-        comp=list(range(n)); members=[[i] for i in range(n)]
+        mx=max(ws)
+        if mx>=8192 and len(data)>=24*m:
+            shift=mx.bit_length()-6
+            bl=[[] for _ in range(64)]; apps=[b.append for b in bl]
+            for i,w in enumerate(ws): apps[w>>shift](i)
+            buckets=bl
+        else:
+            buckets=[sorted(range(m),key=ws.__getitem__)]
+        comp=list(range(n)); members=[[i] for i in range(n)]; total=0; need=n-1
         for b in buckets:
-            b.sort()
-            for e in b:
-                cu=comp[e>>16&65535]; cv=comp[e&65535]
+            if not b: continue
+            if len(b)>1: b.sort(key=ws.__getitem__)
+            if len(b)==1:
+                i=b[0]; pairs=((us[i],vs[i],i),)
+            else:
+                g=itemgetter(*b); pairs=zip(g(us),g(vs),b)
+            for u,v,i in pairs:
+                cu=comp[u]; cv=comp[v]
                 if cu!=cv:
                     if len(members[cu])<len(members[cv]): cu,cv=cv,cu
                     for x in members[cv]: comp[x]=cu
                     members[cu]+=members[cv]; members[cv]=[]
-                    total+=e>>32; need-=1
+                    total+=ws[i]; need-=1
                     if not need: return total
         return -1
-    for b in buckets:
-        b.sort()
-        for e in b:
-            ru=e>>16&65535; rv=e&65535
-            while parent[ru]!=ru: parent[ru]=parent[parent[ru]]; ru=parent[ru]
-            while parent[rv]!=rv: parent[rv]=parent[parent[rv]]; rv=parent[rv]
-            if ru!=rv:
-                if size[ru]<size[rv]: ru,rv=rv,ru
-                parent[rv]=ru; size[ru]+=size[rv]; total+=e>>32; need-=1
-                if not need: return total
+    parent=list(range(n)); size=[1]*n; total=0; need=n-1
+    if len(data)<16*m:
+        mx=max(ws)
+        if mx<256:
+            distinct=sorted(set(ws))
+            if len(distinct)<=8:
+                wb=bytes(ws)
+                for w in distinct:
+                    tbl=bytearray(256); tbl[w]=1
+                    b=list(compress(range(m),wb.translate(bytes(tbl))))
+                    if len(b)==1:
+                        pairs=((us[b[0]],vs[b[0]]),)
+                    else:
+                        g=itemgetter(*b); pairs=zip(g(us),g(vs))
+                    for u,v in pairs:
+                        ru=parent[u]
+                        if ru!=u:
+                            while parent[ru]!=ru: ru=parent[ru]
+                            parent[u]=ru
+                        rv=parent[v]
+                        if rv!=v:
+                            while parent[rv]!=rv: rv=parent[rv]
+                            parent[v]=rv
+                        if ru!=rv:
+                            if size[ru]<size[rv]: ru,rv=rv,ru
+                            parent[rv]=ru; size[ru]+=size[rv]; total+=w; need-=1
+                            if not need: return total
+                return -1
+        if mx<8192:
+            bl=[[] for _ in range(mx+1)]; apps=[b.append for b in bl]
+            for u,v,w in zip(us,vs,ws): apps[w](u<<16|v)
+            for w,b in enumerate(bl):
+                for e in b:
+                    u=e>>16; v=e&65535
+                    ru=parent[u]
+                    if ru!=u:
+                        while parent[ru]!=ru: ru=parent[ru]
+                        parent[u]=ru
+                    rv=parent[v]
+                    if rv!=v:
+                        while parent[rv]!=rv: rv=parent[rv]
+                        parent[v]=rv
+                    if ru!=rv:
+                        if size[ru]<size[rv]: ru,rv=rv,ru
+                        parent[rv]=ru; size[ru]+=size[rv]; total+=w; need-=1
+                        if not need: return total
+            return -1
+    idx=sorted(range(m),key=ws.__getitem__)
+    g=itemgetter(*idx)
+    for w,u,v in zip(g(ws),g(us),g(vs)):
+        ru=parent[u]
+        if ru!=u:
+            while parent[ru]!=ru: ru=parent[ru]
+            parent[u]=ru
+        rv=parent[v]
+        if rv!=v:
+            while parent[rv]!=rv: rv=parent[rv]
+            parent[v]=rv
+        if ru!=rv:
+            if size[ru]<size[rv]: ru,rv=rv,ru
+            parent[rv]=ru; size[ru]+=size[rv]; total+=w; need-=1
+            if not need: return total
     return -1
 def main():
     try:
